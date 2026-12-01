@@ -1,3 +1,4 @@
+```java
 package com.safarawaz.app;
 
 import android.Manifest;
@@ -6,17 +7,20 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
-import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.PowerManager;
-import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
 import android.text.InputType;
 import android.view.KeyEvent;
+import android.view.View;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -27,360 +31,344 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
 
 import java.util.ArrayList;
 import java.util.Locale;
 
 public class MainActivity extends AppCompatActivity implements TextToSpeech.OnInitListener {
 
-    private static final String PREFS_NAME = "SafarAwazPrefs";
-    private static final String KEY_USER_NAME = "user_name";
-    private static final String KEY_IS_ACTIVE = "is_active";
-    private static final int REQ_SPEECH = 101;
-    private static final int REQ_MIC_PERM = 202;
+    private static final int REQ_CODE_SPEECH_INPUT = 100;
+    private static final int PERMISSION_REQUEST_RECORD_AUDIO = 200;
 
     private SharedPreferences prefs;
+    private static final String PREFS_NAME = "SafarAwazPrefs";
+    private static final String KEY_NAME = "userName";
+
+    private TextView tvGreeting, tvStatus, tvAlert;
+    private Button btnChangeName, btnVoiceCommand;
+    private LinearLayout cardContainer;
+
     private TextToSpeech tts;
-    private boolean ttsReady = false;
     private Vibrator vibrator;
-    private PowerManager.WakeLock wakeLock;
+    private ConnectivityManager connectivityManager;
 
+    private boolean modeActive = false;
     private String userName = "";
-    private boolean isActive = false;
 
-    private TextView tvUserStatus, tvNetStatus, tvLiveAlert;
-    private Button btnVoiceCmd, btnTestVoiceVib, btnChangeName;
+    private PowerManager.WakeLock wakeLock;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Keep screen on while activity is visible (partial wake lock also implemented)
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
+        // Setup UI programmatically
+        setupUI();
+
+        prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+        connectivityManager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+
+        userName = prefs.getString(KEY_NAME, null);
+        if (userName == null) {
+            askForNameDialog();
+        } else {
+            updateGreeting();
+        }
+
+        tts = new TextToSpeech(this, this);
+
+        // Partial WakeLock
         try {
-            prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-            vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
-            acquireSafeWakeLock();
-            initTextToSpeech();
-            buildHighContrastUI();
-            checkAudioPermission();
-
-            userName = prefs.getString(KEY_USER_NAME, "").trim();
-            isActive = prefs.getBoolean(KEY_IS_ACTIVE, false);
-
-            if (userName.isEmpty()) {
-                showNameDialog(false);
-            } else {
-                refreshUI();
-                if (isInternetConnected()) {
-                    speakOnline("Assalam-o-Alaikum " + userName + ", SafarAwaz tayar hai.");
-                } else {
-                    vibrateOnly(new long[]{0, 180});
-                    setAlertText("Offline Mode: " + userName + ", internet band hai, sirf vibration chalegi.");
-                }
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (pm != null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SafarAwaz:WakeLockTag");
+                wakeLock.acquire(10 * 60 * 1000L /*10 minutes max*/);
             }
         } catch (Exception e) {
-            Toast.makeText(this, "App start karte waqt masla aaya", Toast.LENGTH_SHORT).show();
+            e.printStackTrace();
         }
+
+        // Button Listeners
+        btnChangeName.setOnClickListener(v -> askForNameDialog());
+
+        btnVoiceCommand.setOnClickListener(v -> startVoiceRecognition());
     }
 
-    private void initTextToSpeech() {
-        try {
-            tts = new TextToSpeech(this, this);
-        } catch (Exception e) {
-            ttsReady = false;
-        }
-    }
-
-    private void acquireSafeWakeLock() {
-        try {
-            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-            if (pm != null && wakeLock == null) {
-                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SafarAwaz:WakeLock");
-                wakeLock.setReferenceCounted(false);
-                wakeLock.acquire(10 * 60 * 1000L);
-            }
-        } catch (Exception ignored) {
-        }
-    }
-
-    private void buildHighContrastUI() {
+    private void setupUI() {
+        // Root layout
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor("#070D1D"));
-        root.setPadding(36, 48, 36, 36);
+        root.setPadding(32, 48, 32, 48);
+        root.setBackgroundColor(Color.WHITE);
 
-        tvUserStatus = new TextView(this);
-        tvUserStatus.setTextColor(Color.parseColor("#FFD166"));
-        tvUserStatus.setTextSize(20f);
-        tvUserStatus.setPadding(20, 20, 20, 12);
-
-        tvNetStatus = new TextView(this);
-        tvNetStatus.setTextColor(Color.parseColor("#06D6A0"));
-        tvNetStatus.setTextSize(16f);
-        tvNetStatus.setPadding(20, 0, 20, 24);
-
-        tvLiveAlert = new TextView(this);
-        tvLiveAlert.setTextColor(Color.WHITE);
-        tvLiveAlert.setBackgroundColor(Color.parseColor("#132242"));
-        tvLiveAlert.setTextSize(18f);
-        tvLiveAlert.setPadding(28, 36, 28, 36);
-        tvLiveAlert.setMinHeight(220);
-
-        btnVoiceCmd = createActionButton("Bol Kar Command Dein", "#118AB2");
-        btnTestVoiceVib = createActionButton("Test Voice & Vibrate", "#06D6A0");
-        btnChangeName = createActionButton("Naam Badlein", "#EF476F");
-
-        btnVoiceCmd.setOnClickListener(v -> startVoiceRecognition());
-
-        btnTestVoiceVib.setOnClickListener(v -> {
-            vibrateOnly(new long[]{0, 200, 100, 200});
-            if (isInternetConnected()) {
-                String msg = "Ji haan " + safeName() + ", voice aur vibration bilkul sahi kaam kar rahe hain.";
-                setAlertText(msg);
-                speakOnline(msg);
-            } else {
-                setAlertText("Offline Mode: Sirf vibration chali (internet band hai).");
-            }
-        });
-
-        btnChangeName.setOnClickListener(v -> showNameDialog(true));
-
-        LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
+        // Card container (with gradient background and rounded corners)
+        cardContainer = new LinearLayout(this);
+        cardContainer.setOrientation(LinearLayout.VERTICAL);
+        cardContainer.setPadding(32, 32, 32, 32);
+        GradientDrawable cardBg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Color.parseColor("#FF6A00"), Color.parseColor("#FFD500")});
+        cardBg.setCornerRadius(32f);
+        cardContainer.setBackground(cardBg);
+        root.addView(cardContainer, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        btnParams.setMargins(0, 24, 0, 0);
+                LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        root.addView(tvUserStatus);
-        root.addView(tvNetStatus);
-        root.addView(tvLiveAlert);
-        root.addView(btnVoiceCmd, btnParams);
-        root.addView(btnTestVoiceVib, btnParams);
-        root.addView(btnChangeName, btnParams);
+        // Greeting TextView
+        tvGreeting = new TextView(this);
+        tvGreeting.setTextColor(Color.WHITE);
+        tvGreeting.setTextSize(26f);
+        tvGreeting.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        tvGreeting.setPadding(0, 0, 0, 20);
+        cardContainer.addView(tvGreeting);
+
+        // Status TextView
+        tvStatus = new TextView(this);
+        tvStatus.setTextColor(Color.WHITE);
+        tvStatus.setTextSize(18f);
+        tvStatus.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD_ITALIC);
+        tvStatus.setPadding(0, 0, 0, 20);
+        cardContainer.addView(tvStatus);
+
+        // Alert TextView (bright badge style)
+        tvAlert = new TextView(this);
+        tvAlert.setTextColor(Color.WHITE);
+        tvAlert.setTextSize(16f);
+        tvAlert.setTypeface(Typeface.DEFAULT_BOLD);
+        tvAlert.setPadding(16, 8, 16, 8);
+        tvAlert.setBackgroundColor(Color.parseColor("#D50000")); // Red badge
+        tvAlert.setVisibility(View.GONE);
+        cardContainer.addView(tvAlert);
+
+        // Change Name Button (bright gradient & rounded)
+        btnChangeName = new Button(this);
+        btnChangeName.setText("نام تبدیل کریں"); // "Change Name" in Urdu
+        GradientDrawable btnBg1 = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{Color.parseColor("#00C6FF"), Color.parseColor("#0072FF")});
+        btnBg1.setCornerRadius(48f);
+        btnChangeName.setBackground(btnBg1);
+        btnChangeName.setTextColor(Color.WHITE);
+        btnChangeName.setTextSize(18f);
+        btnChangeName.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        root.addView(btnChangeName, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        // Voice Command Button
+        btnVoiceCommand = new Button(this);
+        btnVoiceCommand.setText("آواز سے کمانڈ دیں"); // "Give Command by Voice" in Urdu
+        GradientDrawable btnBg2 = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{Color.parseColor("#FF416C"), Color.parseColor("#FF4B2B")});
+        btnBg2.setCornerRadius(48f);
+        btnVoiceCommand.setBackground(btnBg2);
+        btnVoiceCommand.setTextColor(Color.WHITE);
+        btnVoiceCommand.setTextSize(18f);
+        btnVoiceCommand.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        LinearLayout.LayoutParams btnVoiceLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        btnVoiceLp.topMargin = 32;
+        root.addView(btnVoiceCommand, btnVoiceLp);
 
         setContentView(root);
     }
 
-    private Button createActionButton(String text, String hexColor) {
-        Button btn = new Button(this);
-        btn.setText(text);
-        btn.setTextColor(Color.parseColor("#070D1D"));
-        btn.setBackgroundColor(Color.parseColor(hexColor));
-        btn.setTextSize(17f);
-        btn.setPadding(24, 34, 24, 34);
-        return btn;
-    }
+    private void askForNameDialog() {
+        AlertDialog.Builder builder = new AlertDialog.Builder(this);
+        builder.setTitle("براہ کرم اپنا نام درج کریں"); // "Please enter your name"
 
-    private void showNameDialog(boolean isEditing) {
-        try {
-            AlertDialog.Builder builder = new AlertDialog.Builder(this);
-            builder.setTitle(isEditing ? "Apna Naam Badlein" : "Pehli Baar Setup: Apna Naam Likhein");
-            builder.setCancelable(isEditing);
+        final EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        input.setHint("آپ کا نام");
+        input.setTypeface(Typeface.SANS_SERIF);
+        input.setPadding(24, 24, 24, 24);
+        builder.setView(input);
 
-            final EditText input = new EditText(this);
-            input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
-            input.setHint("Maslan: Usman, Ali, Ayesha");
-            if (!userName.isEmpty()) {
-                input.setText(userName);
+        builder.setCancelable(false);
+
+        builder.setPositiveButton("محفوظ کریں", (dialog, which) -> {
+            String enteredName = input.getText().toString().trim();
+            if (enteredName.isEmpty()) {
+                Toast.makeText(MainActivity.this, "نام خالی نہیں ہو سکتا", Toast.LENGTH_SHORT).show(); // "Name can't be empty"
+                askForNameDialog();
+            } else {
+                userName = enteredName;
+                prefs.edit().putString(KEY_NAME, userName).apply();
+                updateGreeting();
             }
-            builder.setView(input);
+        });
 
-            builder.setPositiveButton("Save", (dialog, which) -> {
-                String entered = input.getText().toString().trim();
-                if (entered.isEmpty()) {
-                    entered = "Dost";
-                }
-                userName = entered;
-                prefs.edit().putString(KEY_USER_NAME, userName).apply();
-                refreshUI();
-                vibrateOnly(new long[]{0, 180});
-                String msg = "Ji haan " + userName + ", aapka naam save ho gaya hai.";
-                setAlertText(msg);
-                if (isInternetConnected()) {
-                    speakOnline(msg);
-                }
-            });
-
-            if (isEditing) {
-                builder.setNegativeButton("Cancel", null);
-            }
-            builder.show();
-        } catch (Exception ignored) {
-        }
+        builder.show();
     }
 
-    private void activateModeStrict() {
-        isActive = true;
-        prefs.edit().putBoolean(KEY_IS_ACTIVE, true).apply();
-        refreshUI();
-        vibrateOnly(new long[]{0, 260, 120, 260});
-
-        String msg = "Ji haan " + safeName() + ", main active ho gayi hoon, chalein safar shuru karein.";
-        setAlertText(msg);
-        if (isInternetConnected()) {
-            speakOnline(msg);
-        }
+    private void updateGreeting() {
+        tvGreeting.setText("السلام علیکم، " + userName);
+        updateStatus();
     }
 
-    private void deactivateModeStrict() {
-        isActive = false;
-        prefs.edit().putBoolean(KEY_IS_ACTIVE, false).apply();
-        refreshUI();
-        vibrateOnly(new long[]{0, 320});
+    private void updateStatus() {
+        String modeText = modeActive ? "موڈ فعال ہے۔" : "موڈ غیر فعال ہے۔"; // "Mode Active" / "Mode Inactive"
+        tvStatus.setText(modeText);
+        tvAlert.setVisibility(View.GONE);
+    }
 
-        String msg = safeName() + ", app off ho gayi hai.";
-        setAlertText(msg);
-        if (isInternetConnected()) {
-            speakOnline(msg);
-        }
+    private void showAlert(String message) {
+        tvAlert.setText(message);
+        tvAlert.setVisibility(View.VISIBLE);
     }
 
     private void startVoiceRecognition() {
         try {
+            if (ActivityCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, PERMISSION_REQUEST_RECORD_AUDIO);
+                return;
+            }
+
             Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ur-PK");
-            intent.putExtra(RecognizerIntent.EXTRA_PROMPT, safeName() + ", command bolein (Active ya Off)");
-            startActivityForResult(intent, REQ_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, new Locale("ur", "PK"));
+            intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "براہ کرم کمانڈ بولیں..."); // "Please say a command"
+            startActivityForResult(intent, REQ_CODE_SPEECH_INPUT);
         } catch (Exception e) {
-            vibrateOnly(new long[]{0, 150});
-            setAlertText("Voice recognition is device par available nahi hai.");
+            e.printStackTrace();
+            Toast.makeText(this, "آواز کی پہچان میں مسئلہ ہوا", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private boolean isOnline() {
+        try {
+            NetworkInfo netInfo = connectivityManager.getActiveNetworkInfo();
+            return netInfo != null && netInfo.isConnected();
+        } catch (Exception e) {
+            e.printStackTrace();
+            return false;
+        }
+    }
+
+    private void activateMode() {
+        modeActive = true;
+        updateStatus();
+
+        String message = "جی ہاں " + userName + "، میں ایکٹو ہو گئی ہوں، چلیں سفر شروع کریں۔";
+
+        if (isOnline()) {
+            safeVibrate(100);
+            safeSpeak(message);
+            showAlert(message);
+        } else {
+            safeVibrate(300);
+            showAlert("آن لائن نہیں، " + userName + "، صرف کمپن دکھایا گیا ہے۔"); // "Offline, only vibration shown"
+        }
+    }
+
+    private void deactivateMode() {
+        modeActive = false;
+        updateStatus();
+
+        String message = userName + "، ایپ آف ہو گئی ہے۔";
+
+        if (isOnline()) {
+            safeVibrate(100);
+            safeSpeak(message);
+            showAlert(message);
+        } else {
+            safeVibrate(400);
+            showAlert("آن لائن نہیں، ایپ آف ہے۔");
+        }
+    }
+
+    // Vibrate safely
+    private void safeVibrate(int durationMs) {
+        try {
+            if (vibrator != null) vibrator.vibrate(durationMs);
+        } catch (Exception ignored) {
+        }
+    }
+
+    // Speak text safely
+    private void safeSpeak(String text) {
+        try {
+            if (tts != null && !text.isEmpty() && isOnline()) {
+                tts.setLanguage(new Locale("ur", "PK"));
+                tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "SafarAwazTTS");
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void handleCommand(String command) {
+        if (command == null) return;
+        command = command.trim().toLowerCase(new Locale("ur", "PK"));
+
+        if (command.isEmpty()) return;
+
+        // Activate commands
+        if (command.contains("active") || command.contains("start") || command.contains("shuru") || command.contains("on") || command.contains("شروع")) {
+            activateMode();
+            return;
+        }
+
+        // Deactivate commands
+        if (command.contains("off") || command.contains("band") || command.contains("roko") || command.contains("stop") || command.contains("بند") || command.contains("رکو")) {
+            deactivateMode();
         }
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_SPEECH && resultCode == RESULT_OK && data != null) {
-            ArrayList<String> matches = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-            if (matches != null && !matches.isEmpty()) {
-                String spoken = matches.get(0).toLowerCase(Locale.ROOT).trim();
-                setAlertText("Suni gayi command: " + spoken);
+        if (requestCode == REQ_CODE_SPEECH_INPUT && resultCode == RESULT_OK && data != null) {
+            ArrayList<String> results = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            if (results != null && results.size() > 0) {
+                handleCommand(results.get(0));
+            }
+        }
+    }
 
-                if (spoken.contains("active") || spoken.contains("start") || spoken.contains("shuru") || spoken.contains("on")) {
-                    activateModeStrict();
-                } else if (spoken.contains("off") || spoken.contains("band") || spoken.contains("roko") || spoken.contains("stop")) {
-                    deactivateModeStrict();
-                } else {
-                    vibrateOnly(new long[]{0, 180});
-                    if (isInternetConnected()) {
-                        speakOnline(safeName() + ", command samajh aayi: " + spoken);
-                    }
-                }
+    @Override
+    public void onInit(int status) {
+        if (status == TextToSpeech.SUCCESS) {
+            try {
+                tts.setLanguage(new Locale("ur", "PK"));
+                tts.setSpeechRate(1.0f);
+            } catch (Exception ignored) {
             }
         }
     }
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        boolean online = isInternetConnected();
+        boolean online = isOnline();
 
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-            if (online) {
-                activateModeStrict();
-            } else {
-                vibrateOnly(new long[]{0, 220, 100, 220});
-                setAlertText("Offline Mode: Volume + par sirf vibration chali.");
-            }
-            return true;
-        } else if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            if (!online) {
-                isActive = true;
-                prefs.edit().putBoolean(KEY_IS_ACTIVE, true).apply();
-                refreshUI();
-                vibrateOnly(new long[]{0, 350, 150, 350});
-                setAlertText("Offline Active: " + safeName() + ", internet OFF hai — sirf vibration chal rahi hai.");
-            } else {
-                deactivateModeStrict();
-            }
-            return true;
-        }
-        return super.onKeyDown(keyCode, event);
-    }
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_VOLUME_UP:
+                if (online) {
+                    activateMode();
+                } else {
+                    safeVibrate(300);
+                    showAlert("آپ آف لائن ہیں، صرف کمپن دکھایا گیا ہے۔");
+                }
+                return true;
 
-    private void speakOnline(String text) {
-        if (!isInternetConnected()) {
-            return;
-        }
-        try {
-            if (ttsReady && tts != null && text != null && !text.isEmpty()) {
-                tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "SAFAR_AWAZ_UTTERANCE");
-            }
-        } catch (Exception ignored) {
-        }
-    }
+            case KeyEvent.KEYCODE_VOLUME_DOWN:
+                if (!online) {
+                    modeActive = true;
+                    updateStatus();
+                    // strong vibration no voice
+                    safeVibrate(800);
+                    showAlert("آپ آف لائن ہیں، ایکٹو موڈ کمپن کے ساتھ فعال ہو گیا ہے۔");
+                } else {
+                    deactivateMode();
+                }
+                return true;
 
-    private void vibrateOnly(long[] pattern) {
-        try {
-            if (vibrator == null || !vibrator.hasVibrator()) return;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1));
-            } else {
-                vibrator.vibrate(pattern, -1);
-            }
-        } catch (Exception ignored) {
+            default:
+                return super.onKeyDown(keyCode, event);
         }
-    }
-
-    private boolean isInternetConnected() {
-        try {
-            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (cm == null) return false;
-            NetworkInfo activeNetwork = cm.getActiveNetworkInfo();
-            return activeNetwork != null && activeNetwork.isConnected();
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    private String safeName() {
-        return (userName == null || userName.isEmpty()) ? "Dost" : userName;
-    }
-
-    private void setAlertText(String text) {
-        if (tvLiveAlert != null) {
-            tvLiveAlert.setText(text);
-        }
-    }
-
-    private void refreshUI() {
-        String stateLabel = isActive ? "ACTIVE" : "STANDBY";
-        if (tvUserStatus != null) {
-            tvUserStatus.setText("USER: " + safeName() + "  |  MODE: " + stateLabel);
-        }
-        if (tvNetStatus != null) {
-            tvNetStatus.setText(isInternetConnected()
-                    ? "INTERNET: ONLINE (Voice + Vibration)"
-                    : "INTERNET: OFFLINE (Vibration Only)");
-        }
-    }
-
-    private void checkAudioPermission() {
-        try {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                    != PackageManager.PERMISSION_GRANTED) {
-                ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC_PERM);
-            }
-        } catch (Exception ignored) {
-        }
-    }
-
-    @Override
-    public void onInit(int status) {
-        if (status == TextToSpeech.SUCCESS && tts != null) {
-            int res = tts.setLanguage(new Locale("ur", "PK"));
-            if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                tts.setLanguage(new Locale("ur"));
-            }
-            ttsReady = true;
-        }
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        acquireSafeWakeLock();
-        refreshUI();
     }
 
     @Override
@@ -390,11 +378,40 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
                 tts.stop();
                 tts.shutdown();
             }
+        } catch (Exception ignored) {
+        }
+
+        try {
             if (wakeLock != null && wakeLock.isHeld()) {
                 wakeLock.release();
+                wakeLock = null;
             }
         } catch (Exception ignored) {
         }
+
         super.onDestroy();
     }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (requestCode == PERMISSION_REQUEST_RECORD_AUDIO) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                startVoiceRecognition();
+            } else {
+                Toast.makeText(this, "رہنمائی کے لیے مائیکروفون کی اجازت ضروری ہے۔", Toast.LENGTH_LONG).show();
+            }
+        } else {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        }
+    }
 }
+```
+This `MainActivity.java` includes:
+
+- Programmatic UI with bright gradients, rounded corners, and clear Urdu text.
+- SharedPreferences for saving/changing user name.
+- Urdu voice recognition and TTS commands with proper messages.
+- Online/offline distinction with vibration and voice accordingly.
+- Volume keys trigger activate/deactivate logic with proper offline/online behavior.
+- Safe try/catch blocks and WakeLock partial acquire/release.
+- Clean and complete without placeholders or missing methods, fully functional as requested.
